@@ -1,0 +1,3 @@
+- Inter (Black, Bold): SIL Open Font License 1.1 — https://rsms.me/inter
+- DejaVu Sans Bold (suits, symbols): Bitstream Vera / DejaVu free licence
+- JP-Gothic-subset.ttf: subset of IPAGothic (kana + a few kanji), IPA Font License v1.0 — https://moji.or.jp/ipafont/

@@ -1,21 +1,25 @@
 #!/usr/bin/env python3
 """
-Casino roulette GIF generator for a Discord bot.
+Sakutina casino — roulette / win / lose GIF generator for a Discord bot.
 
-    python casino_gifs.py spin 17 -o spin_17.gif        # roulette spin that lands on 17
-    python casino_gifs.py spin-all assets/roulette      # the 37 pre-rendered spins
-    python casino_gifs.py win  -o win.gif [--subtitle "+1 250 jetons"]
-    python casino_gifs.py lose -o lose.gif [--subtitle "-500 jetons"]
-    python casino_gifs.py chips assets/chips            # PNG chip icons
-    python casino_gifs.py all assets                    # everything
+Flat "stream overlay" look: layered waves, corner brackets, LIVE tag, two-tone heavy titles,
+dotted underline, falling suits (the "leaves"), outlined slanted bars, audio-waveform strip.
 
-Library use (from your bot):
+    python casino_gifs.py spin 17 -o spin_17.gif         # roulette that lands on 17
+    python casino_gifs.py spin-all assets/roulette       # 37 pre-rendered spins
+    python casino_gifs.py win   -o win.gif  --subtitle "+1 250 jetons"
+    python casino_gifs.py lose  -o lose.gif --subtitle "-500 jetons"
+    python casino_gifs.py chips assets/chips
+    python casino_gifs.py all   assets
 
+    --mascot sakutina.png   transparent PNG of the mascot, shown on the right of win/lose
+    --lang fr|en            --jp "大当たり！"  (set --jp "" to hide the Japanese line)
+
+From your bot:
     from casino_gifs import render_spin, render_win, render_lose
-    render_spin(17, "spin.gif")                         # any 0..36, random start angles
-    render_win("win.gif", subtitle="+1 250 jetons")
+    path = await asyncio.to_thread(render_spin, 17, "spin.gif")
 
-Needs: Pillow, numpy.  Fonts are bundled in ./fonts (DejaVu, free licence).
+Needs Pillow + numpy. Fonts are bundled in ./fonts (see fonts/NOTICE.md).
 """
 import argparse
 import math
@@ -26,32 +30,37 @@ import numpy as np
 from PIL import Image, ImageChops, ImageDraw, ImageFilter, ImageFont
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-FONT_SERIF = os.path.join(HERE, "fonts", "DejaVuSerif-Bold.ttf")
-FONT_SANS = os.path.join(HERE, "fonts", "DejaVuSans-Bold.ttf")
+FONT_BLACK = os.path.join(HERE, "fonts", "Inter-Black.otf")
+FONT_BOLD = os.path.join(HERE, "fonts", "Inter-Bold.otf")
+FONT_SYM = os.path.join(HERE, "fonts", "DejaVuSans-Bold.ttf")
+FONT_JP = os.path.join(HERE, "fonts", "JP-Gothic-subset.ttf")
 
-SS = 2  # supersampling factor, everything is drawn at SS x then reduced
+SS = 2
+DITHER = Image.Dither.NONE
 
-GOLD = (233, 190, 92)
-GOLD_L = (255, 232, 160)
-GOLD_D = (150, 104, 30)
+INK = (12, 12, 14)
+WHITE = (255, 255, 255)
+LIME = (212, 228, 84)
+
+PAL_RED = dict(top=(255, 255, 255), l0=(210, 22, 14), l1=(240, 68, 58), l2=(246, 118, 114), dot=(246, 118, 114), ink=INK, c1=WHITE, c2=INK, tag=INK, br=INK, dots=INK)
+PAL_WIN = dict(top=(255, 255, 255), l0=(204, 16, 10), l1=(244, 62, 52), l2=(250, 124, 106), dot=(250, 124, 106), ink=INK, c1=WHITE, c2=INK, tag=INK, br=INK, dots=INK)
+PAL_LOSE = dict(top=(206, 212, 236), l0=(44, 52, 108), l1=(76, 90, 158), l2=(124, 138, 194), dot=(124, 138, 194), ink=(8, 10, 26), c1=LIME, c2=WHITE, tag=WHITE, br=WHITE, dots=WHITE)
 
 WHEEL_ORDER = [0, 32, 15, 19, 4, 21, 2, 25, 17, 34, 6, 27, 13, 36, 11, 30, 8, 23,
                10, 5, 24, 16, 33, 1, 20, 14, 31, 9, 22, 18, 29, 7, 28, 12, 35, 3, 26]
 RED_NUMBERS = {1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36}
 
 TEXTS = {
-    "fr": {
-        "bets": "FAITES VOS JEUX", "done": "LES JEUX SONT FAITS", "nomore": "RIEN NE VA PLUS",
-        "red": "ROUGE", "black": "NOIR", "green": "VERT", "even": "PAIR", "odd": "IMPAIR",
-        "low": "MANQUE", "high": "PASSE", "zero": "ZÉRO", "title": "ROULETTE EUROPÉENNE",
-        "win": "GAGNÉ !", "win_sub": "FÉLICITATIONS", "lose": "PERDU", "lose_sub": "LA MAISON GAGNE",
-    },
-    "en": {
-        "bets": "PLACE YOUR BETS", "done": "BETS ARE IN", "nomore": "NO MORE BETS",
-        "red": "RED", "black": "BLACK", "green": "GREEN", "even": "EVEN", "odd": "ODD",
-        "low": "LOW", "high": "HIGH", "zero": "ZERO", "title": "EUROPEAN ROULETTE",
-        "win": "YOU WIN!", "win_sub": "CONGRATULATIONS", "lose": "YOU LOSE", "lose_sub": "THE HOUSE WINS",
-    },
+    "fr": dict(bets="FAITES VOS JEUX", done="LES JEUX SONT FAITS", nomore="RIEN NE VA PLUS",
+               red="ROUGE", black="NOIR", green="VERT", even="PAIR", odd="IMPAIR", low="MANQUE", high="PASSE",
+               zero_sub="LA BANQUE RAFLE", spin_title="ROULETTE", live="LIVE", result="RÉSULTAT",
+               win="GAGNÉ !", win_sub="BIEN JOUÉ", win_tag="WIN", lose="PERDU", lose_sub="LA MAISON GAGNE", lose_tag="LOST",
+               jp_spin="運命の一球", jp_win="大当たり！", jp_lose="また次回…"),
+    "en": dict(bets="PLACE YOUR BETS", done="BETS ARE IN", nomore="NO MORE BETS",
+               red="RED", black="BLACK", green="GREEN", even="EVEN", odd="ODD", low="LOW", high="HIGH",
+               zero_sub="THE BANK WINS", spin_title="ROULETTE", live="LIVE", result="RESULT",
+               win="YOU WIN!", win_sub="WELL PLAYED", win_tag="WIN", lose="YOU LOSE", lose_sub="THE HOUSE WINS", lose_tag="LOST",
+               jp_spin="運命の一球", jp_win="大当たり！", jp_lose="また次回…"),
 }
 
 _fonts = {}
@@ -69,26 +78,26 @@ def lerp(a, b, t):
     return a + (b - a) * t
 
 
-def mix(c1, c2, t):
-    return tuple(int(round(lerp(a, b, t))) for a, b in zip(c1, c2))
-
-
-def shade(c, k):
-    return tuple(max(0, min(255, int(v * k))) for v in c)
+def clamp01(t):
+    return max(0.0, min(1.0, t))
 
 
 def smoothstep(t):
-    t = max(0.0, min(1.0, t))
+    t = clamp01(t)
     return t * t * (3 - 2 * t)
 
 
+def ease_out_cubic(t):
+    return 1 - (1 - clamp01(t)) ** 3
+
+
 def ease_out_back(t, s=1.70158):
-    t = max(0.0, min(1.0, t)) - 1
+    t = clamp01(t) - 1
     return 1 + t * t * ((s + 1) * t + s)
 
 
 def ease_out_bounce(t):
-    t = max(0.0, min(1.0, t))
+    t = clamp01(t)
     if t < 1 / 2.75:
         return 7.5625 * t * t
     if t < 2 / 2.75:
@@ -101,6 +110,10 @@ def ease_out_bounce(t):
     return 7.5625 * t * t + 0.984375
 
 
+def shade(c, k):
+    return tuple(max(0, min(255, int(v * k))) for v in c)
+
+
 def grad_stops(vals, stops):
     pos = [s[0] for s in stops]
     out = np.empty(vals.shape + (3,), np.float32)
@@ -109,15 +122,7 @@ def grad_stops(vals, stops):
     return out
 
 
-def radial_image(size, center, stops, rscale):
-    w, h = size
-    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
-    d = np.hypot(xx - center[0], yy - center[1]) / rscale
-    return Image.fromarray(grad_stops(d, stops).astype(np.uint8), "RGB")
-
-
 def annulus(size, c, r0, r1, stops):
-    """RGBA ring r0..r1 coloured by a radial gradient given in absolute radii."""
     w, h = size
     yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
     d = np.hypot(xx + 0.5 - c[0], yy + 0.5 - c[1])
@@ -139,8 +144,7 @@ def arc_poly(c, r0, r1, a0, a1, steps=14):
 
 
 def paste(dst, spr, x, y):
-    x = int(round(x))
-    y = int(round(y))
+    x, y = int(round(x)), int(round(y))
     W, H = dst.size
     w, h = spr.size
     sx0, sy0 = max(0, -x), max(0, -y)
@@ -162,18 +166,13 @@ def with_alpha(spr, k):
     return s
 
 
-def glow_sprite(radius, color, strength=1.0):
-    d = radius * 2
-    yy, xx = np.mgrid[0:d, 0:d].astype(np.float32)
-    r = np.hypot(xx + 0.5 - radius, yy + 0.5 - radius) / radius
-    a = np.clip(1 - r, 0, 1) ** 2 * 255 * strength
-    arr = np.zeros((d, d, 4), np.uint8)
-    arr[..., 0], arr[..., 1], arr[..., 2] = color
-    arr[..., 3] = a.astype(np.uint8)
-    return Image.fromarray(arr, "RGBA")
+def tint(spr, color, alpha=1.0):
+    out = Image.new("RGBA", spr.size, tuple(color) + (255,))
+    out.putalpha(spr.getchannel("A").point(lambda v: int(v * alpha)))
+    return out
 
 
-def star_poly(cx, cy, r, inner=0.22, rot=0.0):
+def star_poly(cx, cy, r, inner=0.2, rot=0.0):
     pts = []
     for i in range(8):
         rr = r if i % 2 == 0 else r * inner
@@ -182,11 +181,7 @@ def star_poly(cx, cy, r, inner=0.22, rot=0.0):
     return pts
 
 
-DITHER = Image.Dither.NONE
-
-
 def save_gif(frames, durations, path, loop=None):
-    """Shared global palette for all frames (no flicker, smaller file)."""
     n = len(frames)
     idx = sorted(set(np.linspace(0, n - 1, min(n, 10)).astype(int).tolist()))
     w, h = frames[0].size
@@ -203,176 +198,286 @@ def save_gif(frames, durations, path, loop=None):
     return path
 
 
-def vignette_mask(size, strength=0.55, power=2.2):
-    w, h = size
-    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
-    d = np.hypot((xx - w / 2) / (w / 2), (yy - h / 2) / (h / 2)) / 1.2
-    return (1 - strength * np.clip(d, 0, 1) ** power)[..., None]
+def _wrap_loop(v, period, margin):
+    return (v % period) - margin
+
+
+# --------------------------------------------------------------------------- DA building blocks
+def waves(W, H, S, t, pal, bases=(0.085, 0.47, 0.70), amps=(0.035, 0.075, 0.08), shift=0.0, cycles=(1, 1, 2)):
+    """Three layered wave boundaries, seamless when t goes 0..1 (integer cycles). shift in fractions of H."""
+    w, h = W * S, H * S
+    x = np.arange(w, dtype=np.float32) / w
+    ys = np.arange(h, dtype=np.float32)[:, None]
+    img = np.empty((h, w, 3), np.float32)
+    img[:] = pal["top"]
+    for i, key in enumerate(("l0", "l1", "l2")):
+        ph = i * 1.9 + 0.6
+        y = (bases[i] + shift * (0.6 + 0.4 * i) + amps[i] * np.sin(2 * math.pi * (1.1 * x + cycles[i] * t) + ph)
+             + amps[i] * 0.45 * np.sin(2 * math.pi * (2.3 * x - cycles[i] * t) + ph * 2.1)) * h
+        mask = ys >= y[None, :]
+        img[mask] = pal[key]
+    return Image.fromarray(img.astype(np.uint8), "RGB").convert("RGBA")
+
+
+def brackets(ov, S, W, H, inset=22, length=52, th=5, col=INK):
+    d = ImageDraw.Draw(ov)
+    for sx in (0, 1):
+        for sy in (0, 1):
+            x = inset if sx == 0 else W - inset
+            y = inset if sy == 0 else H - inset
+            dx = 1 if sx == 0 else -1
+            dy = 1 if sy == 0 else -1
+            hx0, hx1 = sorted([(x - dx * th / 2) * S, (x + dx * length) * S])
+            d.rectangle([hx0, (y - th / 2) * S, hx1, (y + th / 2) * S], fill=col + (255,))
+            vy0, vy1 = sorted([(y - dy * th / 2) * S, (y + dy * length) * S])
+            d.rectangle([(x - th / 2) * S, vy0, (x + th / 2) * S, vy1], fill=col + (255,))
+
+
+def spaced(d, x, y, text, fnt, fill, spacing):
+    """Letter-spaced text, baseline anchor; returns the width."""
+    cx = x
+    for ch in text:
+        d.text((cx, y), ch, font=fnt, fill=fill, anchor="ls")
+        cx += fnt.getlength(ch) + spacing
+    return cx - x - spacing
+
+
+def spaced_width(text, fnt, spacing):
+    return sum(fnt.getlength(c) for c in text) + spacing * (len(text) - 1)
+
+
+def fit_font(path, text, maxw, size):
+    f = font(path, size)
+    w = f.getlength(text)
+    if w > maxw:
+        f = font(path, size * maxw / w)
+    return f
+
+
+def two_tone(d, x, y, text, fnt, c1, c2, split=None):
+    split = split if split is not None else max(1, round(len(text) * 0.38))
+    a, b = text[:split], text[split:]
+    d.text((x, y), a, font=fnt, fill=c1 + (255,), anchor="ls")
+    d.text((x + fnt.getlength(a), y), b, font=fnt, fill=c2 + (255,), anchor="ls")
+    return fnt.getlength(text)
+
+
+def dotted(d, x0, x1, y, S, col, step=7.0, r=1.7):
+    x = x0
+    while x <= x1:
+        d.ellipse([(x - r) * S, (y - r) * S, (x + r) * S, (y + r) * S], fill=col + (255,))
+        x += step
+
+
+def live_tag(d, S, x, y, label, pal, on=True):
+    r = 8.5
+    d.ellipse([(x - r) * S, (y - r) * S, (x + r) * S, (y + r) * S], fill=(pal["dot"] if on else shade(pal["dot"], 0.82)) + (255,), outline=WHITE + (255,), width=int(3 * S))
+    d.text(((x + r + 8) * S, (y + 5.2) * S), label, font=font(FONT_BLACK, 16 * S), fill=pal["tag"] + (255,), anchor="ls")
+
+
+def jp_line(d, S, x, y, text, accent=LIME, size=24, col=WHITE):
+    if not text or not os.path.exists(FONT_JP):
+        return
+    f = font(FONT_JP, size * S)
+    w = f.getlength(text)
+    d.text((x * S, y * S), text, font=f, fill=col + (255,), anchor="ls")
+    d.rectangle([x * S, (y + 7) * S, (x + w / S) * S, (y + 10) * S], fill=accent + (255,))
+
+
+class Suits:
+    """Falling suit symbols = the leaves of the original banner. Seamless over t in 0..1 if loops are integers."""
+
+    def __init__(self, W, H, S, n=16, seed=1, palette=((255, 255, 255, 0.28), (12, 12, 14, 0.22))):
+        rng = random.Random(seed)
+        base = font(FONT_SYM, 44 * S)
+        glyphs = []
+        for ch in "♠♥♦♣":
+            im = Image.new("RGBA", (60 * S, 60 * S), (0, 0, 0, 0))
+            ImageDraw.Draw(im).text((30 * S, 32 * S), ch, font=base, fill=(255, 255, 255, 255), anchor="mm")
+            glyphs.append(im)
+        self.W, self.H, self.S = W, H, S
+        self.items = []
+        for _ in range(n):
+            g = rng.choice(glyphs)
+            sz = int(rng.uniform(13, 27) * S * 60 / 44)
+            c = rng.choice(palette)
+            self.items.append(dict(spr=tint(g.resize((sz, sz), Image.LANCZOS), c[:3], c[3]), x=rng.uniform(0, W), y0=rng.uniform(0, H + 60),
+                                   k=rng.choice([1, 1, 2]), sw=rng.choice([1, 2]), ph=rng.uniform(0, 6.28), spin=rng.choice([1, 1, 2]) * rng.choice([-1, 1]),
+                                   a0=rng.uniform(0, 360), amp=rng.uniform(8, 22)))
+
+    def draw(self, fr, t, speed=1.0):
+        W, H, S = self.W, self.H, self.S
+        for p in self.items:
+            y = _wrap_loop(p["y0"] + p["k"] * (H + 60) * t * speed, H + 60, 30)
+            x = p["x"] + p["amp"] * math.sin(2 * math.pi * (p["sw"] * t) + p["ph"])
+            spr = p["spr"].rotate(p["a0"] + 360 * p["spin"] * t, resample=Image.BICUBIC, expand=True)
+            paste_center(fr, spr, x * S, y * S)
+
+
+class DiagBars:
+    """Outlined slanted rounded bars (banner 1)."""
+
+    def __init__(self, S, length=300, thick=30, spacing=46, angle=38, alpha=120):
+        self.S, self.spacing, self.angle = S, spacing, angle
+        im = Image.new("RGBA", (int((length + 8) * S), int((thick + 8) * S)), (0, 0, 0, 0))
+        ImageDraw.Draw(im).rounded_rectangle([4 * S, 4 * S, (length + 4) * S, (thick + 4) * S], radius=thick / 2 * S, outline=(255, 255, 255, alpha), width=int(2 * S))
+        self.spr = im.rotate(angle, resample=Image.BICUBIC, expand=True)
+
+    def draw(self, fr, cx, cy, n=5, t=0.0):
+        S = self.S
+        a = math.radians(self.angle)
+        for i in range(-n, n + 1):
+            off = (i + t) * self.spacing * S
+            paste_center(fr, self.spr, cx * S + off * math.sin(a), cy * S + off * math.cos(a))
+
+
+def waveform(d, S, x, y, n, amp, t, col=INK, alpha=215, bw=4, gap=3.4, maxh=34, seed=2):
+    for i in range(n):
+        v = abs(math.sin(i * 1.71 + t * 17 + seed)) * abs(math.sin(i * 0.63 + t * 9.3)) * 0.8 + 0.2
+        h = 2.0 + (maxh - 2.0) * amp * v
+        x0 = x + i * (bw + gap)
+        d.rounded_rectangle([x0 * S, (y - h) * S, (x0 + bw) * S, y * S], radius=bw / 2 * S, fill=col + (alpha,))
+
+
+def chip_art(d_px, body, notch, center, glyph, glyph_col, k=3):
+    big = Image.new("RGBA", (d_px * k, d_px * k), (0, 0, 0, 0))
+    dr = ImageDraw.Draw(big)
+    c = d_px * k / 2
+    r = c - 2 * k
+    dr.ellipse([c - r, c - r, c + r, c + r], fill=body + (255,))
+    for i in range(8):
+        a = i * 45
+        dr.polygon(arc_poly((c, c), r * 0.80, r, a - 11, a + 11, 4), fill=notch + (255,))
+    dr.ellipse([c - r * 0.70, c - r * 0.70, c + r * 0.70, c + r * 0.70], outline=notch + (255,), width=int(k * 2.2))
+    dr.ellipse([c - r * 0.5, c - r * 0.5, c + r * 0.5, c + r * 0.5], fill=center + (255,))
+    if glyph:
+        dr.text((c, c + k * 1.5), glyph, font=font(FONT_SYM, r * 0.62), fill=glyph_col + (255,), anchor="mm")
+    return big.resize((d_px, d_px), Image.LANCZOS)
 
 
 # --------------------------------------------------------------------------- roulette
 def number_info(n, lang="fr"):
     t = TEXTS[lang]
     if n == 0:
-        return t["green"], [t["zero"], t["green"]], (14, 140, 66)
-    color_key = "red" if n in RED_NUMBERS else "black"
-    parts = [t[color_key], t["even"] if n % 2 == 0 else t["odd"], t["low"] if n <= 18 else t["high"]]
-    return t[color_key], parts, ((205, 24, 36) if n in RED_NUMBERS else (26, 26, 30))
+        return t["green"], [t["zero_sub"]]
+    ck = "red" if n in RED_NUMBERS else "black"
+    return t[ck], [t["even"] if n % 2 == 0 else t["odd"], t["low"] if n <= 18 else t["high"]]
 
 
 def pocket_colors(n):
     if n == 0:
-        return (14, 142, 68), (8, 98, 46)
+        return LIME, (170, 186, 56)
     if n in RED_NUMBERS:
-        return (206, 24, 36), (150, 14, 26)
-    return (30, 30, 34), (16, 16, 19)
+        return (236, 56, 46), (186, 34, 30)
+    return (22, 22, 26), (40, 40, 46)
 
 
 class RouletteScene:
-    W = H = 480
-    CX, CY, R = 240, 243, 198
+    W, H = 704, 352
+    CX, CY, R = 515, 177, 158
 
     def __init__(self, S=SS):
         self.S = S
-        W = self.W
-        CS = W * S
-        self.CS = CS
         self.C = (self.CX * S, self.CY * S)
         self.Rpx = self.R * S
-        self._build_base()
+        self._build_bowl()
         self._build_wheel()
         self._build_ball()
-        self._build_glare()
+        self.suits = Suits(self.W, self.H, S, n=15, seed=4)
+        self.bars = DiagBars(S)
 
-    # -- static bowl + felt
-    def _build_base(self):
-        S, CS, C, R = self.S, self.CS, self.C, self.Rpx
-        bg = radial_image((CS, CS), C, [(0, (22, 118, 72)), (0.55, (12, 84, 52)), (1.0, (3, 28, 19))], 360 * S).convert("RGBA")
-        d = ImageDraw.Draw(bg)
-        sf = font(FONT_SANS, 34 * S)
-        for ch, (x, y) in zip("♠♥♦♣", [(30, 30), (450, 30), (30, 450), (450, 450)]):
-            d.text((x * S, y * S), ch, font=sf, fill=(10, 70, 44, 255), anchor="mm")
-        d.ellipse([C[0] - R * 1.075, C[1] - R * 1.075, C[0] + R * 1.075, C[1] + R * 1.075],
-                  outline=(233, 190, 92, 80), width=int(1.5 * S))
-        # drop shadow
-        sh = Image.new("RGBA", (CS, CS), (0, 0, 0, 0))
-        ImageDraw.Draw(sh).ellipse([C[0] - R * 1.02, C[1] - R * 1.0 + 9 * S, C[0] + R * 1.02, C[1] + R * 1.04 + 9 * S], fill=(0, 0, 0, 170))
-        sh = sh.filter(ImageFilter.GaussianBlur(11 * S))
-        bg.alpha_composite(sh)
-        # wooden rim
-        bg.alpha_composite(annulus((CS, CS), C, R * 0.88, R, [
-            (R * 0.88, (88, 46, 20)), (R * 0.92, (150, 90, 42)), (R * 0.96, (120, 68, 30)), (R, (46, 22, 10))]))
-        bg.alpha_composite(annulus((CS, CS), C, R * 0.985, R * 0.997, [(0, GOLD_L), (CS, GOLD)]))
-        # ball track (polished bowl)
-        bg.alpha_composite(annulus((CS, CS), C, R * 0.745, R * 0.885, [
-            (R * 0.745, (8, 10, 10)), (R * 0.80, (26, 32, 30)), (R * 0.86, (54, 62, 60)), (R * 0.885, (104, 110, 106))]))
-        bg.alpha_composite(annulus((CS, CS), C, R * 0.878, R * 0.892, [(0, GOLD_L), (CS, GOLD_D)]))
-        d = ImageDraw.Draw(bg)
-        for k in range(8):  # deflectors
+    def _build_bowl(self):
+        S, C, R = self.S, self.C, self.Rpx
+        size = (self.W * S, self.H * S)
+        bowl = Image.new("RGBA", size, (0, 0, 0, 0))
+        sh = Image.new("RGBA", size, (0, 0, 0, 0))
+        ImageDraw.Draw(sh).ellipse([C[0] - R, C[1] - R + 9 * S, C[0] + R, C[1] + R + 9 * S], fill=(60, 0, 0, 120))
+        bowl.alpha_composite(sh.filter(ImageFilter.GaussianBlur(9 * S)))
+        bowl.alpha_composite(annulus(size, C, R * 0.88, R, [(0, (14, 14, 16)), (size[0], (14, 14, 16))]))
+        bowl.alpha_composite(annulus(size, C, R * 0.745, R * 0.885, [(R * 0.745, (26, 26, 31)), (R * 0.885, (42, 42, 50))]))
+        d = ImageDraw.Draw(bowl)
+        d.ellipse([C[0] - R * 0.94, C[1] - R * 0.94, C[0] + R * 0.94, C[1] + R * 0.94], outline=(255, 255, 255, 200), width=int(1.3 * S))
+        for k in range(8):
             a = 22.5 + k * 45
             p = point(C, R * 0.815, a)
-            w, h = R * 0.028, R * 0.05
-            pts = [point(p, h, a), point(p, w, a + 90), point(p, h, a + 180), point(p, w, a - 90)]
-            d.polygon(pts, fill=GOLD + (255,), outline=GOLD_D + (255,))
-        self.base = bg
+            w, h = R * 0.022, R * 0.045
+            d.polygon([point(p, h, a), point(p, w, a + 90), point(p, h, a + 180), point(p, w, a - 90)], fill=WHITE + (255,))
+        self.bowl = bowl
 
-    # -- rotating wheel disc
     def _build_wheel(self):
         S, R = self.S, self.Rpx
         D = int(2 * R * 0.76) + 4 * S
         self.D = D
         c = (D / 2, D / 2)
         img = Image.new("RGBA", (D, D), (0, 0, 0, 0))
-        # hub / cone
-        img.alpha_composite(annulus((D, D), c, 0, R * 0.46, [
-            (0, (150, 96, 44)), (R * 0.14, (110, 66, 28)), (R * 0.30, (170, 112, 54)), (R * 0.44, (58, 30, 14)), (R * 0.46, (40, 20, 10))]))
         d = ImageDraw.Draw(img)
-        n = 37
-        step = 360 / n
+        d.ellipse([c[0] - R * 0.46, c[1] - R * 0.46, c[0] + R * 0.46, c[1] + R * 0.46], fill=INK + (255,))
+        step = 360 / 37
         for i, num in enumerate(WHEEL_ORDER):
             a0, a1 = (i - 0.5) * step, (i + 0.5) * step
-            c_hi, c_lo = pocket_colors(num)
-            d.polygon(arc_poly(c, R * 0.46, R * 0.62, a0, a1, 6), fill=c_lo + (255,))
-            d.polygon(arc_poly(c, R * 0.62, R * 0.748, a0, a1, 8), fill=c_hi + (255,))
-        # separators + rings
-        for i in range(n):
+            hi, lo = pocket_colors(num)
+            d.polygon(arc_poly(c, R * 0.46, R * 0.62, a0, a1, 6), fill=lo + (255,))
+            d.polygon(arc_poly(c, R * 0.62, R * 0.748, a0, a1, 8), fill=hi + (255,))
+        for i in range(37):
             a = (i - 0.5) * step
-            d.line([point(c, R * 0.46, a), point(c, R * 0.748, a)], fill=GOLD_L + (255,), width=int(1.6 * S))
-        for rr, wd, col in [(R * 0.747, 2.4, GOLD), (R * 0.62, 1.2, GOLD_D), (R * 0.465, 3.2, GOLD_L)]:
-            d.ellipse([c[0] - rr, c[1] - rr, c[0] + rr, c[1] + rr], outline=col + (255,), width=int(wd * S))
-        # numbers (read radially, top towards the rim)
-        nf = font(FONT_SANS, R * 0.071)
+            d.line([point(c, R * 0.46, a), point(c, R * 0.748, a)], fill=WHITE + (255,), width=max(1, int(1.1 * S)))
+        for rr, wd in [(R * 0.747, 2.0), (R * 0.62, 1.0), (R * 0.465, 2.4)]:
+            d.ellipse([c[0] - rr, c[1] - rr, c[0] + rr, c[1] + rr], outline=WHITE + (255,), width=max(1, int(wd * S)))
+        nf = font(FONT_BOLD, R * 0.066)
         for i, num in enumerate(WHEEL_ORDER):
             a = i * step
             tile = Image.new("RGBA", (int(R * 0.2), int(R * 0.2)), (0, 0, 0, 0))
-            ImageDraw.Draw(tile).text((tile.width / 2, tile.height / 2), str(num), font=nf, fill=(255, 255, 255, 255), anchor="mm")
+            col = INK if num == 0 else WHITE
+            ImageDraw.Draw(tile).text((tile.width / 2, tile.height / 2), str(num), font=nf, fill=col + (255,), anchor="mm")
             tile = tile.rotate(-a, resample=Image.BICUBIC)
             px, py = point(c, R * 0.543, a)
             img.alpha_composite(tile, (int(px - tile.width / 2), int(py - tile.height / 2)))
-        # turret + handle
+        # hub: ring, 4 spokes, centre
+        d.ellipse([c[0] - R * 0.31, c[1] - R * 0.31, c[0] + R * 0.31, c[1] + R * 0.31], outline=(236, 56, 46, 255), width=int(2.6 * S))
         for k in range(4):
             a = k * 90
-            p0, p1 = point(c, R * 0.09, a), point(c, R * 0.36, a)
-            w = R * 0.026
-            d.polygon([point(p0, w, a + 90), point(p1, w, a + 90), point(p1, w, a - 90), point(p0, w, a - 90)], fill=GOLD + (255,), outline=GOLD_D + (255,))
-            q = point(c, R * 0.385, a)
-            d.ellipse([q[0] - R * 0.046, q[1] - R * 0.046, q[0] + R * 0.046, q[1] + R * 0.046], fill=GOLD_L + (255,), outline=GOLD_D + (255,), width=S)
-        img.alpha_composite(annulus((D, D), c, 0, R * 0.15, [(0, (255, 244, 190)), (R * 0.07, GOLD), (R * 0.15, GOLD_D)]))
-        d.ellipse([c[0] - R * 0.05, c[1] - R * 0.05, c[0] + R * 0.05, c[1] + R * 0.05], fill=(255, 250, 220, 255), outline=GOLD_D + (255,), width=S)
+            p0, p1 = point(c, R * 0.08, a), point(c, R * 0.36, a)
+            w = R * 0.016
+            d.polygon([point(p0, w, a + 90), point(p1, w, a + 90), point(p1, w, a - 90), point(p0, w, a - 90)], fill=WHITE + (255,))
+            q = point(c, R * 0.37, a)
+            d.ellipse([q[0] - R * 0.04, q[1] - R * 0.04, q[0] + R * 0.04, q[1] + R * 0.04], fill=WHITE + (255,))
+        d.ellipse([c[0] - R * 0.11, c[1] - R * 0.11, c[0] + R * 0.11, c[1] + R * 0.11], fill=WHITE + (255,))
+        d.ellipse([c[0] - R * 0.05, c[1] - R * 0.05, c[0] + R * 0.05, c[1] + R * 0.05], fill=(236, 56, 46, 255))
         self.wheel = img
 
     def _build_ball(self):
-        S = self.S
-        k = 8
+        S, k = self.S, 8
         d = 13 * S * k
-        yy, xx = np.mgrid[0:d, 0:d].astype(np.float32)
-        r = np.hypot(xx + 0.5 - d / 2, yy + 0.5 - d / 2) / (d / 2)
-        hl = np.hypot(xx + 0.5 - d * 0.36, yy + 0.5 - d * 0.34) / (d / 2)
-        t = np.clip(hl / 1.1, 0, 1) ** 1.3
-        rgb = np.dstack([lerp(255, 176, t), lerp(255, 178, t), lerp(252, 172, t)])
-        a = (np.clip((1 - r) * (d / 2) / (k * 0.8), 0, 1) * 255)
-        arr = np.dstack([rgb, a]).astype(np.uint8)
-        self.ball_hi = Image.fromarray(arr, "RGBA")
-        self.ball = {}
-        self.shadow_src = Image.new("RGBA", (d * 2, d * 2), (0, 0, 0, 0))
-        ImageDraw.Draw(self.shadow_src).ellipse([d * 0.45, d * 0.55, d * 1.55, d * 1.45], fill=(0, 0, 0, 255))
-        self.shadow_src = self.shadow_src.filter(ImageFilter.GaussianBlur(d * 0.09))
+        big = Image.new("RGBA", (d, d), (0, 0, 0, 0))
+        dr = ImageDraw.Draw(big)
+        dr.ellipse([0, 0, d - 1, d - 1], fill=(20, 20, 24, 150))
+        m = d * 0.07
+        dr.ellipse([m, m, d - 1 - m, d - 1 - m], fill=WHITE + (255,))
+        dr.ellipse([d * 0.25, d * 0.2, d * 0.45, d * 0.38], fill=(225, 228, 238, 255))
+        self.ball_hi = big
+        sh = Image.new("RGBA", (d * 2, d * 2), (0, 0, 0, 0))
+        ImageDraw.Draw(sh).ellipse([d * 0.45, d * 0.55, d * 1.55, d * 1.45], fill=(40, 0, 0, 255))
+        self.shadow_src = sh.filter(ImageFilter.GaussianBlur(d * 0.09))
+        self.cache = {}
 
     def ball_sprite(self, scale):
         key = round(scale, 2)
-        if key not in self.ball:
-            S = self.S
-            sz = max(4, int(13 * S * scale))
-            self.ball[key] = (self.ball_hi.resize((sz, sz), Image.LANCZOS),
-                              self.shadow_src.resize((sz * 2, sz * 2), Image.LANCZOS))
-        return self.ball[key]
-
-    def _build_glare(self):
-        S, CS, C, R = self.S, self.CS, self.C, self.Rpx
-        yy, xx = np.mgrid[0:CS, 0:CS].astype(np.float32)
-        t = (-(xx - C[0]) - (yy - C[1])) / (R * 1.35)
-        inside = np.hypot(xx - C[0], yy - C[1]) < R * 0.95
-        a = np.clip((t - 0.1) / 0.6, 0, 1) ** 1.5 * 46 * inside
-        arr = np.zeros((CS, CS, 4), np.uint8)
-        arr[..., :3] = 255
-        arr[..., 3] = a.astype(np.uint8)
-        self.glare = Image.fromarray(arr, "RGBA")
+        if key not in self.cache:
+            sz = max(4, int(13 * self.S * scale))
+            self.cache[key] = (self.ball_hi.resize((sz, sz), Image.LANCZOS), self.shadow_src.resize((sz * 2, sz * 2), Image.LANCZOS))
+        return self.cache[key]
 
 
 def _ball_state(u, p):
-    """Ball in ground frame at normalised time u: (ground angle, radius factor, hop height)."""
     th_b = p["ball_end"] + p["Bt"] * (1 - u) ** 2.6
     u0, u1 = 0.60, 0.86
     r_t, r_p = 0.8175, 0.6825
+    hop = delta = 0.0
     if u < u0:
         r = r_t
-        hop = 0.0
-        delta = 0.0
     elif u < u1:
         k = smoothstep((u - u0) / (u1 - u0))
         r = lerp(r_t, r_p, k) + 0.012 * math.sin((u - u0) * 95) * (1 - k)
-        hop = 0.0
-        delta = 0.0
     else:
         s = (u - u1) / (1 - u1)
         r = r_p
@@ -381,52 +486,54 @@ def _ball_state(u, p):
     return th_b + delta, r, hop
 
 
-def render_spin(number, path, size=400, fps=16, seconds=4.6, lang="fr", seed=None, scene=None):
+def _title_block(S, W, H, title, split, sub, jp_text=None, pal=PAL_RED, y_title=150, max_title_w=288, size=50):
+    ov = Image.new("RGBA", (W * S, H * S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(ov)
+    f = fit_font(FONT_BLACK, title, max_title_w * S, size * S)
+    w = two_tone(d, 56 * S, y_title * S, title, f, pal["c1"], pal["c2"], split)
+    dotted(d, 56, 56 + w / S, y_title + 17, S, pal["dots"])
+    sf = font(FONT_BOLD, 14.5 * S)
+    spaced(d, 56 * S, (y_title + 44) * S, sub, sf, WHITE + (255,), 1.5 * S)
+    return ov
+
+
+def render_spin(number, path, size=640, fps=16, seconds=4.4, lang="fr", seed=None, scene=None, jp=None):
     """Roulette spin GIF that lands exactly on `number` (0..36). Plays once, ends on the result."""
     if not 0 <= number <= 36:
         raise ValueError("number must be 0..36")
     rng = random.Random(seed if seed is not None else random.random())
     sc = scene or RouletteScene()
-    S, C, R = sc.S, sc.C, sc.Rpx
+    S, C, R, W, H = sc.S, sc.C, sc.Rpx, sc.W, sc.H
     tx = TEXTS[lang]
+    jp_text = tx["jp_spin"] if jp is None else jp
     local = WHEEL_ORDER.index(number) * 360 / 37
-    p = {
-        "ball_end": rng.uniform(0, 360),
-        "Bt": rng.uniform(1700, 2150),
-        "Wt": rng.uniform(520, 700),
-        "wob": rng.choice([-1, 1]) * rng.uniform(6.5, 9),
-    }
+    p = dict(ball_end=rng.uniform(0, 360), Bt=rng.uniform(1700, 2150), Wt=rng.uniform(520, 700), wob=rng.choice([-1, 1]) * rng.uniform(6.5, 9))
     th_w_end = p["ball_end"] - local
     n_spin = int(seconds * fps)
-    n_res = 18
-    frames, durations = [], []
-    base = sc.base
+    n_res = 22
+    c_name, parts = number_info(number, lang)
+    blocks = {k: _title_block(S, W, H, tx["spin_title"], 3, tx[k]) for k in ("bets", "done", "nomore")}
+    res_sub = "  •  ".join(parts)
+    res_block = _title_block(S, W, H, f"{number} {c_name}", len(str(number)) + 1, res_sub, size=58, max_title_w=300)
     star_rng = random.Random(7 + number)
-    sparks = [(star_rng.uniform(0, 360), star_rng.uniform(20, 34), star_rng.uniform(0, 1)) for _ in range(7)]
-    c_name, parts, c_rgb = number_info(number, lang)
-
-    def wheel_angle(u):
-        return th_w_end - p["Wt"] * (1 - u) ** 1.8
-
-    def draw_banner(ov, text, scale=1.0, cy=28):
-        f = font(FONT_SERIF, 18 * S * scale)
-        tw = ImageDraw.Draw(ov).textlength(text, font=f)
-        w, h = tw + 44 * S * scale, 36 * S * scale
-        cx = 240 * S
-        d = ImageDraw.Draw(ov)
-        d.rounded_rectangle([cx - w / 2, cy * S - h / 2, cx + w / 2, cy * S + h / 2], radius=h / 2, fill=(8, 14, 12, 215), outline=GOLD + (255,), width=int(2 * S * scale))
-        d.text((cx, cy * S + S * 0.5), text, font=f, fill=GOLD_L + (255,), anchor="mm")
-
+    sparks = [(star_rng.uniform(0, 360), star_rng.uniform(18, 34), star_rng.uniform(0, 1)) for _ in range(7)]
+    static = Image.new("RGBA", (W * S, H * S), (0, 0, 0, 0))
+    jd = ImageDraw.Draw(static)
+    jp_line(jd, S, 56, 316, jp_text)
+    frames, durations = [], []
     total = n_spin + 1 + n_res
     for fi in range(total):
         u = min(1.0, fi / n_spin)
         res_k = max(0, fi - n_spin)
-        fr = base.copy()
-        wa = wheel_angle(u)
-        rot = sc.wheel.rotate(-wa, resample=Image.BICUBIC)
+        t = fi / fps
+        fr = waves(W, H, S, (t / 6.0) % 1.0, PAL_RED)
+        sc.bars.draw(fr, 660, 30, n=2, t=(t / 5) % 1)
+        sc.bars.draw(fr, 640, 372, n=2, t=(t / 5) % 1)
+        sc.suits.draw(fr, t / 14.0)
+        fr.alpha_composite(sc.bowl)
+        rot = sc.wheel.rotate(-(th_w_end - p["Wt"] * (1 - u) ** 1.8), resample=Image.BICUBIC)
         paste(fr, rot, C[0] - sc.D / 2, C[1] - sc.D / 2)
         ov = Image.new("RGBA", fr.size, (0, 0, 0, 0))
-        # trail + ball
         for k, al in ((3, 0.18), (2, 0.3), (1, 0.5), (0, 1.0)):
             uu = max(0.0, u - k * 0.0014) if u < 1 else 1.0
             ang, rf, hop = _ball_state(uu, p)
@@ -434,241 +541,102 @@ def render_spin(number, path, size=400, fps=16, seconds=4.6, lang="fr", seed=Non
             ball, shadow = sc.ball_sprite(1 + 0.45 * hop)
             if k == 0:
                 off = (3 + 9 * hop) * S
-                paste_center(ov, with_alpha(shadow, 0.5 * (1 - 0.5 * hop)), bx + off * 0.7, by + off)
+                paste_center(ov, with_alpha(shadow, 0.55 * (1 - 0.5 * hop)), bx + off * 0.7, by + off)
             paste_center(ov, ball if k == 0 else with_alpha(ball, al * 0.55), bx, by)
         fr.alpha_composite(ov)
-        fr.alpha_composite(sc.glare)
         ov = Image.new("RGBA", fr.size, (0, 0, 0, 0))
         d = ImageDraw.Draw(ov)
-        # banner
-        if res_k == 0 and fi <= n_spin:
-            text = tx["bets"] if u < 0.2 else (tx["done"] if u < 0.5 else tx["nomore"])
-            draw_banner(ov, text)
+        brackets(ov, S, W, H, col=PAL_RED["br"])
+        live_tag(d, S, 56, 62, tx["live"] if res_k == 0 and fi <= n_spin else tx["result"], PAL_RED, on=(fi // 6) % 2 == 0 or fi > n_spin)
+        amp = (1 - u) ** 1.1 if fi <= n_spin else 0.0
+        waveform(d, S, 56, 276, 36, amp, t)
+        fr.alpha_composite(ov)
+        fr.alpha_composite(static)
+        if fi <= n_spin:
+            blk = blocks["bets" if u < 0.2 else ("done" if u < 0.5 else "nomore")]
+            fr.alpha_composite(blk)
         else:
-            k = min(1.0, res_k / 9)
-            sc_pop = 0.55 + 0.45 * ease_out_back(k)
-            f = font(FONT_SERIF, 17 * S * sc_pop)
-            label = "  ·  ".join(parts)
-            lw = d.textlength(label, font=f)
-            chip_r = 17 * S * sc_pop
-            w = lw + chip_r * 2 + 54 * S * sc_pop
-            h = 40 * S * sc_pop
-            cx, cy = 240 * S, 28 * S
-            d.rounded_rectangle([cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2], radius=h / 2, fill=(8, 14, 12, 230), outline=GOLD + (255,), width=int(2 * S * sc_pop))
-            ccx = cx - w / 2 + 12 * S * sc_pop + chip_r
-            d.ellipse([ccx - chip_r, cy - chip_r, ccx + chip_r, cy + chip_r], fill=c_rgb + (255,), outline=GOLD_L + (255,), width=int(2 * S * sc_pop))
-            d.text((ccx, cy + S * 0.5), str(number), font=font(FONT_SANS, 18 * S * sc_pop), fill=(255, 255, 255, 255), anchor="mm")
-            d.text((ccx + chip_r + 10 * S * sc_pop + lw / 2, cy + S * 0.5), label, font=f, fill=GOLD_L + (255,), anchor="mm")
-            # halo + sparkles on the winning pocket
+            k = clamp01(res_k / 8)
+            paste(fr, with_alpha(res_block, ease_out_cubic(k)), (1 - ease_out_back(k)) * -34 * S, 0)
+            ov = Image.new("RGBA", fr.size, (0, 0, 0, 0))
+            d = ImageDraw.Draw(ov)
             ang, rf, _ = _ball_state(1.0, p)
             bx, by = point(C, rf * R, ang)
-            pulse = (res_k % 12) / 12
-            rr = (12 + 14 * pulse) * S
-            d.ellipse([bx - rr, by - rr, bx + rr, by + rr], outline=GOLD_L + (int(220 * (1 - pulse)),), width=int(2.4 * S))
-            rr2 = (10 + 5 * math.sin(res_k * 0.9)) * S
-            d.ellipse([bx - rr2, by - rr2, bx + rr2, by + rr2], outline=GOLD_L + (150,), width=int(1.6 * S))
+            pulse = (res_k % 14) / 14
+            rr = (12 + 20 * pulse) * S
+            d.ellipse([bx - rr, by - rr, bx + rr, by + rr], outline=WHITE + (int(235 * (1 - pulse)),), width=int(2.6 * S))
             for a, dist, ph in sparks:
                 tw = abs(math.sin((res_k / 6 + ph) * math.pi))
                 if tw < 0.15:
                     continue
-                sx, sy = point((bx, by), dist * S * 1.1, a + res_k * 4)
-                d.polygon(star_poly(sx, sy, 6.5 * S * tw, rot=a), fill=(255, 244, 200, int(255 * tw)))
-        fr.alpha_composite(ov)
-        # bottom title
-        ov = Image.new("RGBA", fr.size, (0, 0, 0, 0))
-        ImageDraw.Draw(ov).text((240 * S, 466 * S), tx["title"], font=font(FONT_SERIF, 11 * S), fill=GOLD + (200,), anchor="mm")
-        fr.alpha_composite(ov)
-        out = fr.convert("RGB").resize((size, size), Image.LANCZOS)
-        frames.append(out)
+                sx, sy = point((bx, by), dist * S * 1.15, a + res_k * 4)
+                d.polygon(star_poly(sx, sy, 7.5 * S * tw, rot=a), fill=LIME + (int(255 * tw),))
+            fr.alpha_composite(ov)
+        out_w = size
+        frames.append(fr.convert("RGB").resize((out_w, int(out_w * H / W)), Image.LANCZOS))
         durations.append(1000 // fps)
     durations[-1] = 8000
-    # start: hold first frame a moment so the "place your bets" line is readable
     durations[0] = 700
     return save_gif(frames, durations, path)
 
 
-# --------------------------------------------------------------------------- win / lose
-W2, H2 = 480, 270
+# --------------------------------------------------------------------------- win / lose banners
+BW, BH = 704, 256
 
 
-def marquee_points(inset=11, spacing=22):
-    x0, y0, x1, y1 = inset, inset, W2 - inset, H2 - inset
-    per = 2 * (x1 - x0) + 2 * (y1 - y0)
-    n = int(round(per / spacing / 3)) * 3
-    pts = []
-    for i in range(n):
-        s = per * i / n
-        if s < x1 - x0:
-            pts.append((x0 + s, y0))
-        elif s < (x1 - x0) + (y1 - y0):
-            pts.append((x1, y0 + s - (x1 - x0)))
-        elif s < 2 * (x1 - x0) + (y1 - y0):
-            pts.append((x1 - (s - (x1 - x0) - (y1 - y0)), y1))
-        else:
-            pts.append((x0, y1 - (s - 2 * (x1 - x0) - (y1 - y0))))
-    return pts
+def _load_mascot(path, target_h):
+    if not path:
+        return None
+    im = Image.open(path).convert("RGBA")
+    r = target_h / im.height
+    return im.resize((max(2, int(im.width * r)), target_h), Image.LANCZOS)
 
 
-def draw_marquee(fr, S, frame_idx, on_color, off_color, glow, chase=True, density=3, flicker=None):
-    pts = marquee_points()
-    d = ImageDraw.Draw(fr)
-    for i, (x, y) in enumerate(pts):
-        on = ((i - frame_idx // 2) % density == 0) if chase else False
-        if flicker is not None:
-            on = flicker(i)
-        if on:
-            paste_center(fr, glow, x * S, y * S)
-            r = 3.6 * S
-            d.ellipse([x * S - r, y * S - r, x * S + r, y * S + r], fill=on_color + (255,))
-            r2 = 1.6 * S
-            d.ellipse([x * S - r2 - S * .6, y * S - r2 - S * .6, x * S + r2 - S * .6, y * S + r2 - S * .6], fill=(255, 255, 240, 255))
-        else:
-            r = 3.2 * S
-            d.ellipse([x * S - r, y * S - r, x * S + r, y * S + r], fill=off_color + (255,))
-
-
-def frame_border(fr, S, color):
-    d = ImageDraw.Draw(fr)
-    d.rounded_rectangle([5 * S, 5 * S, (W2 - 5) * S, (H2 - 5) * S], radius=14 * S, outline=color + (255,), width=int(2 * S))
-    d.rounded_rectangle([17 * S, 17 * S, (W2 - 17) * S, (H2 - 17) * S], radius=8 * S, outline=color + (90,), width=int(1 * S))
-
-
-def gold_text_layer(text, fnt, stroke=4, extrude=7, pad=44, fill_stops=None, ext_col=(110, 60, 8), stroke_col=(62, 26, 0)):
-    tmp = ImageDraw.Draw(Image.new("L", (1, 1)))
-    bb = tmp.textbbox((0, 0), text, font=fnt, stroke_width=stroke)
-    tw, th = bb[2] - bb[0], bb[3] - bb[1]
-    Wt, Ht = tw + 2 * pad, th + 2 * pad + extrude
-    ox, oy = pad - bb[0], pad - bb[1]
-    lay = Image.new("RGBA", (Wt, Ht), (0, 0, 0, 0))
-    d = ImageDraw.Draw(lay)
-    for k in range(extrude, 0, -1):
-        d.text((ox, oy + k), text, font=fnt, fill=ext_col + (255,), stroke_width=stroke, stroke_fill=ext_col + (255,))
-    d.text((ox, oy), text, font=fnt, fill=(255, 255, 255, 255), stroke_width=stroke, stroke_fill=stroke_col + (255,))
-    mask = Image.new("L", (Wt, Ht), 0)
-    ImageDraw.Draw(mask).text((ox, oy), text, font=fnt, fill=255)
-    stops = fill_stops or [(0, (255, 248, 206)), (0.46, (255, 208, 92)), (0.54, (240, 164, 44)), (1, (190, 108, 20))]
-    yy = np.arange(Ht, dtype=np.float32)[:, None] * np.ones((1, Wt), np.float32)
-    t = np.clip((yy - pad) / max(1, th), 0, 1)
-    g = Image.fromarray(grad_stops(t, stops).astype(np.uint8), "RGB").convert("RGBA")
-    lay.paste(g, mask=mask)
-    return lay, mask
-
-
-def shine_on(layer, mask, pos, width=0.18):
-    """Diagonal white band sweeping across the filled glyphs; pos in 0..1+."""
-    arr = np.asarray(layer).astype(np.float32)
-    h, w = mask.size[1], mask.size[0]
-    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
-    x = (xx + yy * 0.45) / (w + h * 0.45)
-    band = np.clip(1 - np.abs(x - (pos * 1.5 - 0.25)) / width, 0, 1) ** 1.5
-    m = np.asarray(mask).astype(np.float32) / 255
-    k = (band * m * 0.9)[..., None]
-    arr[..., :3] = arr[..., :3] * (1 - k) + 255 * k
-    return Image.fromarray(arr.astype(np.uint8), "RGBA")
-
-
-def coin_sprite(d, wfrac):
-    k = 4
-    big = Image.new("RGBA", (d * k, d * k), (0, 0, 0, 0))
-    w = max(int(d * k * wfrac), 4 * k)
-    cx, cy = d * k / 2, d * k / 2
-    dr = ImageDraw.Draw(big)
-    dr.ellipse([cx - w / 2, 0, cx + w / 2, d * k], fill=GOLD_D + (255,))
-    if wfrac > 0.22:
-        dr.ellipse([cx - w / 2 + k * 1.2, k * 1.2, cx + w / 2 - k * 1.2, d * k - k * 1.2], fill=(240, 188, 60, 255))
-        iw = w * 0.74
-        dr.ellipse([cx - iw / 2, d * k * 0.13, cx + iw / 2, d * k * 0.87], fill=(255, 226, 120, 255), outline=(206, 148, 36, 255), width=int(k * 1.1))
-        sw = w * 0.36
-        dr.polygon(star_poly(cx, cy, d * k * 0.27 * (sw / (d * k * 0.27)) if False else min(sw * 1.0, d * k * 0.28), inner=0.46), fill=(222, 156, 40, 255))
-        dr.arc([cx - w / 2 + k * 3, k * 3, cx + w / 2 - k * 3, d * k - k * 3], 200, 260, fill=(255, 250, 210, 255), width=int(k * 1.4))
-    else:
-        dr.ellipse([cx - w / 2 + k, k, cx + w / 2 - k, d * k - k], fill=(246, 200, 76, 255))
-    return big.resize((max(2, int(d * wfrac)), d), Image.LANCZOS)
-
-
-def chip_topdown(d, color, label=None, k=4):
-    big = Image.new("RGBA", (d * k, d * k), (0, 0, 0, 0))
-    dr = ImageDraw.Draw(big)
-    c = d * k / 2
-    r = c - k
-    dr.ellipse([c - r, c - r, c + r, c + r], fill=color + (255,))
-    for i in range(8):  # edge spots
-        a = i * 45 + 22.5
-        poly = arc_poly((c, c), r * 0.80, r, a - 11, a + 11, 4)
-        dr.polygon(poly, fill=(246, 244, 236, 255))
-    dr.ellipse([c - r * 0.72, c - r * 0.72, c + r * 0.72, c + r * 0.72], outline=(246, 244, 236, 255), width=int(k * 1.6))
-    dr.ellipse([c - r * 0.66, c - r * 0.66, c + r * 0.66, c + r * 0.66], fill=shade(color, 1.12) + (255,))
-    dr.ellipse([c - r * 0.5, c - r * 0.5, c + r * 0.5, c + r * 0.5], fill=(246, 244, 236, 255))
-    if label:
-        fs = r * (0.62 if len(label) < 3 else 0.5 if len(label) < 4 else 0.38)
-        dr.text((c, c + k * 0.5), label, font=font(FONT_SANS, fs), fill=shade(color, 0.7) + (255,), anchor="mm")
-    dr.ellipse([c - r, c - r, c + r, c + r], outline=shade(color, 0.55) + (255,), width=int(k * 1.2))
-    return big.resize((d, d), Image.LANCZOS)
-
-
-def _wrap_loop(v, period, margin):
-    return (v % period) - margin
-
-
-def render_win(path, title=None, subtitle=None, lang="fr", seed=3, size=480, fps=20, frames_n=60):
+def _banner(kind, path, title, subtitle, lang, jp, mascot, seed, size, fps, frames_n):
     tx = TEXTS[lang]
-    title = title or tx["win"]
-    subtitle = subtitle if subtitle is not None else tx["win_sub"]
+    win = kind == "win"
     S = SS
+    W, H = BW, BH
+    pal = PAL_WIN if win else PAL_LOSE
+    title = title or tx[kind]
+    subtitle = subtitle if subtitle is not None else tx["win_sub" if win else "lose_sub"]
+    jp_text = tx["jp_win" if win else "jp_lose"] if jp is None else jp
     rng = random.Random(seed)
     T = frames_n
-    cx0, cy0 = W2 / 2, H2 / 2 - 6
-    # background + rays + vignette
-    bg = radial_image((W2 * S, H2 * S), (cx0 * S, cy0 * S), [(0, (24, 132, 82)), (0.6, (10, 78, 50)), (1.0, (2, 26, 18))], 300 * S).convert("RGBA")
-    vm = vignette_mask((W2 * S, H2 * S), 0.5)
-    bg = Image.fromarray((np.asarray(bg).astype(np.float32) * np.dstack([vm, vm, vm, np.ones_like(vm)])).astype(np.uint8), "RGBA")
-    ray_mask = radial_image((W2 * S, H2 * S), (cx0 * S, cy0 * S), [(0, (255, 255, 255)), (1.0, (0, 0, 0))], 300 * S).convert("L")
-    glow = glow_sprite(14 * S, (255, 214, 120), 0.9)
-    # title / subtitle layers
-    tf = font(FONT_SERIF, 74 * S)
-    tl, tmask = gold_text_layer(title, tf, stroke=int(3.5 * S), extrude=int(6 * S), pad=int(30 * S))
-    maxw = 380 * S
-    if tl.width > maxw + 60 * S:
-        f = (maxw + 60 * S) / tl.width
-        tf = font(FONT_SERIF, 74 * S * f)
-        tl, tmask = gold_text_layer(title, tf, stroke=int(3.5 * S * f), extrude=int(6 * S * f), pad=int(30 * S))
-    tglow = tl.getchannel("A").filter(ImageFilter.GaussianBlur(14 * S))
-    tglow_rgba = Image.new("RGBA", tl.size, (255, 196, 70, 0))
-    tglow_rgba.putalpha(tglow.point(lambda v: int(v * 0.85)))
-    # confetti + coins definitions (all wrap seamlessly over T frames)
-    colors = [(230, 40, 52), (255, 214, 110), (246, 246, 240), (60, 200, 120), (255, 150, 40)]
-    conf = []
-    for _ in range(46):
-        conf.append(dict(x=rng.uniform(0, W2), y0=rng.uniform(0, H2 + 40), k=rng.choice([1, 1, 2]),
-                         sw=rng.choice([1, 2]), ph=rng.uniform(0, 6.28), spin=rng.choice([1, 2, 3]) * rng.choice([-1, 1]),
-                         col=rng.choice(colors), w=rng.uniform(5, 8), h=rng.uniform(3, 4.5)))
-    cs = 25
-    coin_frames = [coin_sprite(cs * S, max(0.1, abs(math.cos(math.pi * i / 12)))) for i in range(12)]
-    coins = []
-    for _ in range(26):
-        coins.append(dict(x=rng.uniform(10, W2 - 10), y0=rng.uniform(0, H2 + 60), k=rng.choice([1, 1, 2]),
-                          sw=rng.choice([1, 2]), ph=rng.uniform(0, 1), spin=rng.choice([2, 3, 4]),
-                          front=rng.random() < 0.3, sc=rng.uniform(0.8, 1.2)))
+    split = max(1, round(len(title) * 0.4))
+    blk = _title_block(S, W, H, title, split, subtitle.upper(), pal=pal, y_title=124, max_title_w=330, size=66)
+    static = Image.new("RGBA", (W * S, H * S), (0, 0, 0, 0))
+    jp_line(ImageDraw.Draw(static), S, 56, 224, jp_text)
+    suits = Suits(W, H, S, n=18 if win else 14, seed=seed,
+                  palette=((255, 255, 255, 0.5), (12, 12, 14, 0.4)) if win else ((255, 255, 255, 0.3), (8, 10, 26, 0.3)))
+    bars = DiagBars(S, alpha=110)
+    colors = [WHITE, INK, LIME, (255, 190, 184)]
+    conf = [dict(x=rng.uniform(0, W), y0=rng.uniform(0, H + 40), k=rng.choice([1, 1, 2]), sw=rng.choice([1, 2]), ph=rng.uniform(0, 6.28),
+                 spin=rng.choice([1, 2, 3]) * rng.choice([-1, 1]), col=rng.choice(colors), w=rng.uniform(4, 7), h=rng.uniform(2.5, 4))
+            for _ in range(40)] if win else []
+    cd = 168
+    if win:
+        chip = chip_art(cd * S, (212, 22, 14), WHITE, WHITE, "♥", (212, 22, 14))
+    else:
+        chip = chip_art(cd * S, (58, 68, 128), (200, 208, 236), (222, 226, 244), "✕", (58, 68, 128))
+    masc = _load_mascot(mascot, int(H * S * 1.04)) if mascot else None
+    cx_art, cy_art = 566, 128
     frames, durs = [], []
-    sub_font = font(FONT_SERIF, 19 * S)
     for fi in range(T):
         t = fi / T
-        fr = bg.copy()
-        # sun rays
-        ov = Image.new("RGBA", fr.size, (0, 0, 0, 0))
-        d = ImageDraw.Draw(ov)
-        n = 20
-        rot = t * 360 / n * 2  # two wedges per loop -> seamless
-        for i in range(0, n, 2):
-            a0, a1 = rot + i * 360 / n, rot + (i + 1) * 360 / n
-            d.polygon([(cx0 * S, cy0 * S), point((cx0 * S, cy0 * S), 420 * S, a0), point((cx0 * S, cy0 * S), 420 * S, a1)], fill=(255, 224, 140, 70))
-        ov.putalpha(ImageChops.multiply(ov.getchannel("A"), ray_mask))
-        fr.alpha_composite(ov)
-        # confetti & coins behind
+        if win:
+            rise = (1 - ease_out_cubic(fi / 12)) * 0.16
+            fr = waves(W, H, S, t, pal, bases=(0.11, 0.50, 0.74), amps=(0.04, 0.08, 0.085), shift=rise, cycles=(1, 2, 2))
+        else:
+            sink = ease_out_cubic(fi / 22) * 0.16
+            fr = waves(W, H, S, t, pal, bases=(0.14, 0.52, 0.76), amps=(0.03, 0.05, 0.055), shift=sink, cycles=(1, 1, 1))
+        bars.draw(fr, 660, 24, n=2, t=t)
+        bars.draw(fr, 640, 262, n=2, t=t)
+        suits.draw(fr, t, speed=1.0 if win else 0.5)
         ov = Image.new("RGBA", fr.size, (0, 0, 0, 0))
         d = ImageDraw.Draw(ov)
         for c in conf:
-            y = _wrap_loop(c["y0"] + c["k"] * (H2 + 40) * t, H2 + 40, 20)
+            y = _wrap_loop(c["y0"] + c["k"] * (H + 40) * t, H + 40, 20)
             x = c["x"] + 9 * math.sin(2 * math.pi * (c["sw"] * t) + c["ph"])
             ang = 2 * math.pi * (c["spin"] * t) + c["ph"]
             wv = c["w"] * abs(math.cos(ang * 2)) + 1.2
@@ -676,155 +644,73 @@ def render_win(path, title=None, subtitle=None, lang="fr", seed=3, size=480, fps
             pts = [(-wv, -c["h"]), (wv, -c["h"]), (wv, c["h"]), (-wv, c["h"])]
             d.polygon([((x + px * ca - py * sa) * S, (y + px * sa + py * ca) * S) for px, py in pts], fill=c["col"] + (235,))
         fr.alpha_composite(ov)
-        for c in coins:
-            if c["front"]:
-                continue
-            y = _wrap_loop(c["y0"] + c["k"] * (H2 + 60) * t, H2 + 60, 30)
-            x = c["x"] + 8 * math.sin(2 * math.pi * (c["sw"] * t) + c["ph"] * 6.28)
-            spr = coin_frames[int((c["spin"] * t + c["ph"]) * 12) % 12]
-            paste_center(fr, spr, x * S, y * S)
-        # title with pop + shine
-        if fi < 10:
-            sc_t = lerp(0.62, 1.0, ease_out_back(fi / 9))
-        else:
-            sc_t = 1.0 + 0.025 * math.sin(2 * math.pi * 2 * (fi - 12) / T)
-        shine_pos = (fi - 14) / 22 if 14 <= fi <= 36 else -1
-        tt = shine_on(tl, tmask, shine_pos) if shine_pos >= 0 else tl
-        comb = tglow_rgba.copy()
-        comb.alpha_composite(tt)
-        tw_, th_ = int(comb.width * sc_t), int(comb.height * sc_t)
-        comb = comb.resize((max(2, tw_), max(2, th_)), Image.LANCZOS)
-        ty = cy0 - 14
-        paste_center(fr, comb, cx0 * S, ty * S)
-        # subtitle pill
-        if subtitle and fi >= 6:
-            k = min(1.0, (fi - 6) / 8)
+        # right-hand art: mascot (if given) else a flat chip
+        if masc is not None:
+            bob = -7 * abs(math.sin(2 * math.pi * 2 * t)) if win else 8 * smoothstep(fi / 16)
+            paste(fr, masc, (W - 24) * S - masc.width, H * S - masc.height + bob * S + 8 * S)
+        elif win:
+            wf = max(0.1, abs(math.cos(2 * math.pi * t * 2)))
+            spr = chip.resize((max(2, int(chip.width * wf)), chip.height), Image.LANCZOS)
+            bob = -10 * abs(math.sin(2 * math.pi * 2 * t))
+            ring = (t * 2) % 1
             ov = Image.new("RGBA", fr.size, (0, 0, 0, 0))
-            d = ImageDraw.Draw(ov)
-            sw_ = d.textlength(subtitle, font=sub_font) + 40 * S
-            sy = (cy0 + 66 + (1 - ease_out_back(k)) * 24) * S
-            d.rounded_rectangle([cx0 * S - sw_ / 2, sy - 17 * S, cx0 * S + sw_ / 2, sy + 17 * S], radius=17 * S, fill=(6, 30, 22, 235), outline=GOLD + (255,), width=int(2 * S))
-            d.text((cx0 * S, sy + S * 0.5), subtitle, font=sub_font, fill=GOLD_L + (255,), anchor="mm")
-            fr.alpha_composite(with_alpha(ov, k))
-        for c in coins:
-            if not c["front"]:
-                continue
-            y = _wrap_loop(c["y0"] + c["k"] * (H2 + 60) * t, H2 + 60, 30)
-            x = c["x"] + 8 * math.sin(2 * math.pi * (c["sw"] * t) + c["ph"] * 6.28)
-            spr = coin_frames[int((c["spin"] * t + c["ph"]) * 12) % 12]
-            spr = spr.resize((max(2, int(spr.width * 1.3)), int(spr.height * 1.3)), Image.LANCZOS)
-            paste_center(fr, spr, x * S, y * S)
-        # sparkles
+            rr = (cd / 2 + 6 + 60 * ring) * S
+            ImageDraw.Draw(ov).ellipse([cx_art * S - rr, (cy_art + bob) * S - rr, cx_art * S + rr, (cy_art + bob) * S + rr], outline=WHITE + (int(220 * (1 - ring)),), width=int(3 * S))
+            fr.alpha_composite(ov)
+            paste_center(fr, spr, cx_art * S, (cy_art + bob) * S)
+        else:
+            fall = ease_out_bounce(fi / 20)
+            y = lerp(-110, cy_art + 6, fall)
+            wob = math.sin(fi * 0.5) * 3 * max(0, 1 - fi / 40) if fi > 20 else 0
+            spr = chip.rotate(-14 + wob, resample=Image.BICUBIC, expand=True)
+            sq = spr.resize((spr.width, int(spr.height * 0.86)), Image.LANCZOS)
+            paste_center(fr, sq, cx_art * S, y * S)
+        # copy
+        k = 0.92 + 0.08 * ease_out_cubic(min(1, fi / 7))
+        paste(fr, with_alpha(blk, k), (1 - ease_out_back(min(1, fi / 9))) * -22 * S, 0)
+        fr.alpha_composite(static)
         ov = Image.new("RGBA", fr.size, (0, 0, 0, 0))
         d = ImageDraw.Draw(ov)
-        for j in range(9):
-            r2 = random.Random(100 + j)
-            sx, sy = r2.uniform(60, W2 - 60), r2.uniform(50, H2 - 50)
-            tw = abs(math.sin((t * 2 + r2.random()) * math.pi))
-            if tw > 0.2:
-                d.polygon(star_poly(sx * S, sy * S, 9 * S * tw, rot=0.0), fill=(255, 248, 215, int(255 * tw)))
+        brackets(ov, S, W, H, col=pal["br"])
+        live_tag(d, S, 56, 58, tx["win_tag" if win else "lose_tag"], pal, on=(fi // 5) % 2 == 0 if win else True)
         fr.alpha_composite(ov)
-        frame_border(fr, S, GOLD)
-        draw_marquee(fr, S, fi, (255, 214, 110), (120, 84, 28), glow)
-        frames.append(fr.convert("RGB").resize((size, int(size * H2 / W2)), Image.LANCZOS))
-        durs.append(1000 // fps)
-    return save_gif(frames, durs, path, loop=0)
-
-
-def render_lose(path, title=None, subtitle=None, lang="fr", seed=5, size=480, fps=20, frames_n=60):
-    tx = TEXTS[lang]
-    title = title or tx["lose"]
-    subtitle = subtitle if subtitle is not None else tx["lose_sub"]
-    S = SS
-    rng = random.Random(seed)
-    T = frames_n
-    cx0, cy0 = W2 / 2, H2 / 2 - 8
-    bg0 = radial_image((W2 * S, H2 * S), (cx0 * S, cy0 * S), [(0, (96, 14, 24)), (0.6, (44, 6, 12)), (1.0, (8, 1, 4))], 300 * S)
-    vm = vignette_mask((W2 * S, H2 * S), 0.65)
-    bg_arr = np.asarray(bg0).astype(np.float32) * vm
-    glow_off = glow_sprite(12 * S, (230, 60, 40), 0.8)
-    # neon title
-    tf = font(FONT_SERIF, 86 * S)
-    tmp = ImageDraw.Draw(Image.new("L", (1, 1)))
-    if tmp.textlength(title, font=tf) > 360 * S:
-        tf = font(FONT_SERIF, 86 * S * 360 * S / tmp.textlength(title, font=tf))
-    bb = tmp.textbbox((0, 0), title, font=tf, stroke_width=5 * S)
-    pad = 50 * S
-    Wt, Ht = bb[2] - bb[0] + 2 * pad, bb[3] - bb[1] + 2 * pad
-    ox, oy = pad - bb[0], pad - bb[1]
-
-    def neon(on):
-        lay = Image.new("RGBA", (Wt, Ht), (0, 0, 0, 0))
-        d = ImageDraw.Draw(lay)
-        if on:
-            g = Image.new("RGBA", (Wt, Ht), (0, 0, 0, 0))
-            ImageDraw.Draw(g).text((ox, oy), title, font=tf, fill=(255, 40, 50, 255), stroke_width=7 * S, stroke_fill=(255, 40, 50, 255))
-            g = g.filter(ImageFilter.GaussianBlur(14 * S))
-            g.putalpha(g.getchannel("A").point(lambda v: min(255, int(v * 1.0))))
-            lay.alpha_composite(g)
-            d.text((ox, oy), title, font=tf, fill=(255, 214, 218, 255), stroke_width=int(4.5 * S), stroke_fill=(228, 28, 44, 255))
-        else:
-            d.text((ox, oy), title, font=tf, fill=(120, 60, 64, 255), stroke_width=int(4.5 * S), stroke_fill=(78, 18, 24, 255))
-        return lay
-
-    neon_on, neon_off = neon(True), neon(False)
-    chips = []
-    chip_cols = [(170, 28, 36), (34, 34, 40), (120, 20, 28), (70, 70, 78)]
-    chip_sprs = [chip_topdown(30 * S, c) for c in chip_cols]
-    for _ in range(18):
-        chips.append(dict(x=rng.uniform(14, W2 - 14), y0=rng.uniform(0, H2 + 60), k=rng.choice([1, 1, 2]), sw=rng.choice([1, 2]),
-                          ph=rng.uniform(0, 1), spin=rng.choice([1, 2, 3]), spr=rng.randrange(4), sc=rng.uniform(0.8, 1.15)))
-    flick_frames = {14, 17, 18, 20, 31, 32, 33, 34, 35, 47, 50}
-    sub_font = font(FONT_SERIF, 18 * S)
-    frames, durs = [], []
-    for fi in range(T):
-        t = fi / T
-        pulse = 0.9 + 0.1 * math.sin(2 * math.pi * t)
-        fr = Image.fromarray(np.clip(bg_arr * pulse, 0, 255).astype(np.uint8), "RGB").convert("RGBA")
-        # falling chips
-        for ch in chips:
-            y = _wrap_loop(ch["y0"] + ch["k"] * (H2 + 60) * t, H2 + 60, 30)
-            x = ch["x"] + 7 * math.sin(2 * math.pi * (ch["sw"] * t) + ch["ph"] * 6.28)
-            sq = max(0.22, abs(math.cos(2 * math.pi * (ch["spin"] * t + ch["ph"]))))
-            spr = chip_sprs[ch["spr"]]
-            sz = int(spr.width * ch["sc"])
-            spr = spr.resize((sz, max(3, int(sz * sq))), Image.LANCZOS)
-            paste_center(fr, with_alpha(spr, 0.85), x * S, y * S)
-        # neon sign
-        ty = cy0 - 14
-        sx = 0
-        if fi < 10:  # glitchy shake at the start, sign already readable on frame 0
-            sx = (4 if fi % 2 else -4) * (10 - fi) / 10
-            ty += (2 if fi % 3 == 0 else -2) * (10 - fi) / 10
-        on = not (fi in flick_frames and fi % 2 == 1) and not (fi in (31, 33, 35, 47))
-        lay = neon_on if on else neon_off
-        paste_center(fr, lay, (cx0 + sx) * S, ty * S)
-        # subtitle
-        if subtitle and fi >= 10:
-            k = min(1.0, (fi - 10) / 8)
+        if win:
             ov = Image.new("RGBA", fr.size, (0, 0, 0, 0))
             d = ImageDraw.Draw(ov)
-            sw_ = d.textlength(subtitle, font=sub_font) + 38 * S
-            sy = (cy0 + 68 + (1 - ease_out_back(k)) * 20) * S
-            d.rounded_rectangle([cx0 * S - sw_ / 2, sy - 16 * S, cx0 * S + sw_ / 2, sy + 16 * S], radius=16 * S, fill=(14, 3, 6, 235), outline=(214, 70, 74, 255), width=int(2 * S))
-            d.text((cx0 * S, sy + S * 0.5), subtitle, font=sub_font, fill=(255, 190, 192, 255), anchor="mm")
-            fr.alpha_composite(with_alpha(ov, k))
-        frame_border(fr, S, (176, 50, 56))
-        draw_marquee(fr, S, fi, (255, 90, 70), (58, 18, 18), glow_off, chase=False,
-                     flicker=lambda i, fi=fi: ((i * 7 + fi // 3) % 9 == 0))
-        frames.append(fr.convert("RGB").resize((size, int(size * H2 / W2)), Image.LANCZOS))
+            for j in range(8):
+                r2 = random.Random(100 + j)
+                sx, sy = r2.uniform(380, W - 40), r2.uniform(40, H - 40)
+                tw = abs(math.sin((t * 2 + r2.random()) * math.pi))
+                if tw > 0.2:
+                    d.polygon(star_poly(sx * S, sy * S, 9 * S * tw), fill=LIME + (int(255 * tw),))
+            fr.alpha_composite(ov)
+        frames.append(fr.convert("RGB").resize((size, int(size * H / W)), Image.LANCZOS))
         durs.append(1000 // fps)
     return save_gif(frames, durs, path, loop=0)
+
+
+def render_win(path, title=None, subtitle=None, lang="fr", mascot=None, jp=None, seed=3, size=640, fps=20, frames_n=60):
+    return _banner("win", path, title, subtitle, lang, jp, mascot, seed, size, fps, frames_n)
+
+
+def render_lose(path, title=None, subtitle=None, lang="fr", mascot=None, jp=None, seed=5, size=640, fps=20, frames_n=60):
+    return _banner("lose", path, title, subtitle, lang, jp, mascot, seed, size, fps, frames_n)
 
 
 def render_chips(outdir, size=128):
     os.makedirs(outdir, exist_ok=True)
-    spec = [("1", (150, 150, 158)), ("5", (200, 30, 40)), ("10", (36, 96, 200)), ("25", (24, 150, 80)),
-            ("50", (232, 120, 28)), ("100", (30, 30, 36)), ("500", (122, 52, 170)), ("1000", (212, 160, 44))]
+    spec = [("1", (236, 236, 240)), ("5", (214, 24, 16)), ("10", (24, 24, 28)), ("25", (240, 68, 58)),
+            ("50", (76, 90, 158)), ("100", (12, 12, 14)), ("500", (212, 228, 84)), ("1000", (250, 124, 106))]
     out = []
     for lab, col in spec:
+        light = sum(col) > 520
+        notch = INK if light else WHITE
+        im = chip_art(size, col, notch, WHITE, None, INK, k=4)
+        dr = ImageDraw.Draw(im)
+        f = font(FONT_BLACK, size * (0.30 if len(lab) < 3 else 0.24 if len(lab) < 4 else 0.19))
+        dr.text((size / 2, size / 2 + size * 0.015), lab, font=f, fill=INK + (255,), anchor="mm")
         p = os.path.join(outdir, f"chip_{lab}.png")
-        chip_topdown(size, col, lab).save(p)
+        im.save(p)
         out.append(p)
     return out
 
@@ -832,25 +718,30 @@ def render_chips(outdir, size=128):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    s = sub.add_parser("spin"); s.add_argument("number", type=int); s.add_argument("-o", "--out", default="spin.gif")
-    s.add_argument("--lang", default="fr", choices=TEXTS); s.add_argument("--seed", type=int); s.add_argument("--size", type=int, default=400)
-    s = sub.add_parser("spin-all"); s.add_argument("outdir"); s.add_argument("--lang", default="fr", choices=TEXTS); s.add_argument("--size", type=int, default=400)
+
+    def common(s, banner=False):
+        s.add_argument("--lang", default="fr", choices=TEXTS)
+        s.add_argument("--size", type=int, default=640, help="output width in px")
+        s.add_argument("--jp", default=None, help="Japanese tagline ('' to hide)")
+
+    s = sub.add_parser("spin"); s.add_argument("number", type=int); s.add_argument("-o", "--out", default="spin.gif"); s.add_argument("--seed", type=int); common(s)
+    s = sub.add_parser("spin-all"); s.add_argument("outdir"); common(s)
     for name in ("win", "lose"):
         s = sub.add_parser(name); s.add_argument("-o", "--out", default=f"{name}.gif")
-        s.add_argument("--title"); s.add_argument("--subtitle"); s.add_argument("--lang", default="fr", choices=TEXTS); s.add_argument("--size", type=int, default=480)
+        s.add_argument("--title"); s.add_argument("--subtitle"); s.add_argument("--mascot"); common(s)
     s = sub.add_parser("chips"); s.add_argument("outdir")
-    s = sub.add_parser("all"); s.add_argument("outdir"); s.add_argument("--lang", default="fr", choices=TEXTS)
+    s = sub.add_parser("all"); s.add_argument("outdir"); s.add_argument("--lang", default="fr", choices=TEXTS); s.add_argument("--mascot")
     a = ap.parse_args()
     if a.cmd == "spin":
-        print(render_spin(a.number, a.out, size=a.size, lang=a.lang, seed=a.seed))
+        print(render_spin(a.number, a.out, size=a.size, lang=a.lang, seed=a.seed, jp=a.jp))
     elif a.cmd == "spin-all":
         sc = RouletteScene()
         for n in range(37):
-            print(render_spin(n, os.path.join(a.outdir, f"spin_{n}.gif"), size=a.size, lang=a.lang, seed=n, scene=sc))
+            print(render_spin(n, os.path.join(a.outdir, f"spin_{n}.gif"), size=a.size, lang=a.lang, seed=n, scene=sc, jp=a.jp))
     elif a.cmd == "win":
-        print(render_win(a.out, a.title, a.subtitle, a.lang, size=a.size))
+        print(render_win(a.out, a.title, a.subtitle, a.lang, a.mascot, a.jp, size=a.size))
     elif a.cmd == "lose":
-        print(render_lose(a.out, a.title, a.subtitle, a.lang, size=a.size))
+        print(render_lose(a.out, a.title, a.subtitle, a.lang, a.mascot, a.jp, size=a.size))
     elif a.cmd == "chips":
         print(*render_chips(a.outdir), sep="\n")
     elif a.cmd == "all":
@@ -858,8 +749,8 @@ def main():
         sc = RouletteScene()
         for n in range(37):
             render_spin(n, os.path.join(o, "roulette", f"spin_{n}.gif"), lang=a.lang, seed=n, scene=sc)
-        print(render_win(os.path.join(o, "win.gif"), lang=a.lang))
-        print(render_lose(os.path.join(o, "lose.gif"), lang=a.lang))
+        print(render_win(os.path.join(o, "win.gif"), lang=a.lang, mascot=a.mascot))
+        print(render_lose(os.path.join(o, "lose.gif"), lang=a.lang, mascot=a.mascot))
         print(*render_chips(os.path.join(o, "chips")), sep="\n")
 
 
